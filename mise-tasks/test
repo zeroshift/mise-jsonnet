@@ -1,42 +1,38 @@
 #!/usr/bin/env bash
-#MISE description="Run backend plugin tests - test plugin linking and basic functionality"
+#MISE description="End-to-end test: link the plugin, install a library, import it with jsonnet"
 set -euo pipefail
 
-# Link the plugin for testing
-mise plugin link --force "<BACKEND>" .
+PLUGIN="jsonnet-bundler"
+TOOL="github.com/bitnami-labs/kube-libsonnet"
+SPEC="${PLUGIN}:${TOOL}"
 
-# Clear cache to ensure fresh testing
+mise plugin link --force "${PLUGIN}" .
 mise cache clear
 
-# Test that the plugin can list tools (this should work even if no tools are available)
-echo "Testing plugin linking and basic functionality..."
+echo "Listing versions for ${SPEC}..."
+versions="$(mise ls-remote "${SPEC}")"
+test -n "${versions}"
 
-# Try to list available versions for a test tool
-# Note: This will likely fail until you implement the backend methods
-# Replace <TEST_TOOL> with a real tool name your backend supports
-TEST_TOOL="<TEST_TOOL>"
+echo "Installing ${SPEC}@1.14 with name=kube..."
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+cd "${work}"
+cat >mise.toml <<EOF
+[tools]
+"${SPEC}" = { version = "1.14", name = "kube" }
+go-jsonnet = "latest"
+EOF
+mise trust .
+mise install
 
-echo "Testing version listing for ${TEST_TOOL}..."
-if mise ls-remote "<BACKEND>:${TEST_TOOL}" 2>/dev/null; then
-    echo "✓ Version listing works"
-else
-    echo "⚠ Version listing failed - implement backend_list_versions.lua for your backend"
-fi
+cat >test.jsonnet <<EOF
+local full = import "${TOOL}/kube.libsonnet";
+local short = import "kube/kube.libsonnet";
+{ full: std.type(full), short: std.type(short) }
+EOF
+out="$(mise exec -- jsonnet test.jsonnet)"
+echo "${out}"
+echo "${out}" | grep -q '"full": "object"'
+echo "${out}" | grep -q '"short": "object"'
 
-# Test installation if versions are available
-echo "Testing installation..."
-if mise install "<BACKEND>:${TEST_TOOL}@latest" 2>/dev/null; then
-    echo "✓ Installation works"
-    
-    # Test that the tool can be executed
-    if mise exec "<BACKEND>:${TEST_TOOL}@latest" -- ${TEST_TOOL} --version 2>/dev/null; then
-        echo "✓ Tool execution works"
-    else
-        echo "⚠ Tool execution failed - check backend_exec_env.lua implementation"
-    fi
-else
-    echo "⚠ Installation failed - implement backend_install.lua for your backend"
-fi
-
-echo "✓ Basic plugin structure tests completed"
-echo "Note: Replace <TEST_TOOL> with a real tool and implement the backend methods"
+echo "✓ All plugin tests passed"

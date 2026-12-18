@@ -1,82 +1,44 @@
---- Lists available versions for a tool in this backend
+--- Lists the git tags of a GitHub repository as versions, oldest first.
 --- Documentation: https://mise.jdx.dev/backend-plugin-development.html#backendlistversions
 --- @param ctx BackendListVersionsCtx Context for the requested backend tool
 --- @return {versions: string[]} Table containing list of available versions
 function PLUGIN:BackendListVersions(ctx)
-    local tool = ctx.tool
-    -- local options = ctx.options -- Plugin options from mise.toml
-
-    -- Validate tool name
-    if not tool or tool == "" then
-        error("Tool name cannot be empty")
-    end
-
-    -- Example implementations (choose/modify based on your backend):
-
-    -- Example 1: API-based version listing (like npm, pip, cargo)
     local http = require("http")
     local json = require("json")
+    local repo = require("repo")
 
-    -- Replace with your backend's API endpoint
-    local api_url = "https://api.<BACKEND>.org/packages/" .. tool .. "/versions"
+    local _, org, name = repo.parse_tool(ctx.tool)
 
-    local resp = http.get({
-        url = api_url,
-        -- headers = { ["Authorization"] = "Bearer " .. token } -- if needed
-    })
-
-    if resp.status_code ~= 200 then
-        error("API returned status " .. resp.status_code .. " for " .. tool)
+    local headers = { ["Accept"] = "application/vnd.github+json" }
+    local token = os.getenv("GITHUB_TOKEN")
+    if token and token ~= "" then
+        headers["Authorization"] = "Bearer " .. token
     end
 
-    local data = json.decode(resp.body)
-    local versions = {}
-
-    -- Parse versions from API response (adjust based on your API structure)
-    if data.versions then
-        for _, version in ipairs(data.versions) do
-            table.insert(versions, version)
+    -- The API lists newest first, so collect everything and reverse at the end.
+    local newest_first = {}
+    --- @type string|nil
+    local url = "https://api.github.com/repos/" .. org .. "/" .. name .. "/tags?per_page=100"
+    while url do
+        local resp = http.get({ url = url, headers = headers })
+        if resp.status_code ~= 200 then
+            error("GitHub returned status " .. resp.status_code .. " for " .. url)
         end
+        for _, tag in ipairs(json.decode(resp.body)) do
+            -- Strip only the leading "v"; the rest of the tag is opaque.
+            table.insert(newest_first, (tag.name:gsub("^v", "")))
+        end
+        local link = resp.headers["link"]
+        url = link and link:match('<([^>]+)>%s*;%s*rel="next"') or nil
     end
 
-    -- Example 2: Command-line based version listing
-    --[[
-    local cmd = require("cmd")
-
-    -- Replace with your backend's command to list versions
-    local command = "<BACKEND> search " .. tool .. " --versions"
-    local result = cmd.exec(command)
-
-    if not result or result:match("error") then
-        error("Failed to fetch versions for " .. tool)
+    if #newest_first == 0 then
+        error("No tags found for " .. ctx.tool)
     end
 
     local versions = {}
-    -- Parse command output to extract versions
-    for version in result:gmatch("[%d%.]+[%w%-]*") do
-        table.insert(versions, version)
+    for i = #newest_first, 1, -1 do
+        table.insert(versions, newest_first[i])
     end
-    --]]
-
-    -- Example 3: Registry file parsing
-    --[[
-    local file = require("file")
-
-    -- Replace with path to your backend's registry or manifest
-    local registry_path = "/path/to/<BACKEND>/registry/" .. tool .. ".json"
-
-    if not file.exists(registry_path) then
-        error("Tool " .. tool .. " not found in registry")
-    end
-
-    local content = file.read(registry_path)
-    local data = json.decode(content)
-    local versions = data.versions or {}
-    --]]
-
-    if #versions == 0 then
-        error("No versions found for " .. tool)
-    end
-
     return { versions = versions }
 end

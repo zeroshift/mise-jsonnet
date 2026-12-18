@@ -1,340 +1,93 @@
-# mise backend plugin template
+# mise-jsonnet
 
-This is a GitHub template for building a mise backend plugin using the vfox-style backend architecture.
+A [mise](https://mise.jdx.dev) backend plugin that installs Jsonnet libraries from git tags. It replaces
+`jsonnetfile.json` and `jsonnetfile.lock.json` from jsonnet-bundler (`jb`) with `mise.toml` and `mise.lock`.
 
-## What are Backend Plugins?
+## Usage
 
-Backend plugins in mise extend the standard tool plugin system to manage **multiple tools** using the `plugin:tool` format. They're perfect for:
-
-- **Package managers** (npm, pip, cargo, gem)
-- **Tool families** (multiple related tools from one ecosystem) 
-- **Custom installations** that need to manage many tools
-
-Unlike tool plugins that manage one tool, backend plugins can install and manage multiple tools like `npm:prettier`, `npm:eslint`, `cargo:ripgrep`, etc.
-
-## Using this template
-
-### Option 1: Use GitHub's template feature (recommended)
-1. Click "Use this template" button on GitHub
-2. Name your repository (e.g., `mise-mybackend` or `vfox-mybackend`)
-3. Clone your new repository
-4. Follow the setup instructions below
-
-### Option 2: Clone and modify
-```bash
-git clone https://github.com/jdx/mise-backend-plugin-template mise-mybackend
-cd mise-mybackend
-rm -rf .git
-git init
+```sh
+mise plugin install jsonnet-bundler https://github.com/zeroshift/mise-jsonnet
 ```
 
-## Setup Instructions
-
-### 1. Replace placeholders
-
-Search and replace these placeholders throughout the project:
-- `<BACKEND>` → your backend name (e.g., `npm`, `cargo`, `pip`)
-- `<GITHUB_USER>` → your GitHub username or organization  
-- `<TEST_TOOL>` → a real tool name your backend can install (for testing)
-
-Files to update:
-- `metadata.lua` - Update name, version, description, author, license, homepage, and optional metadata
-- `hooks/*.lua` - Replace placeholders and implement your backend logic
-- `mise-tasks/test` - Update test tool name and commands
-- `README.md` - Update this file with your backend's information
-
-### 2. Implement the backend hooks
-
-Backend plugins require three main hooks:
-
-#### `hooks/backend_list_versions.lua`
-Lists available versions for a tool in your backend.
-
-```lua
-function PLUGIN:BackendListVersions(ctx)
-    local tool = ctx.tool
-    -- local options = ctx.options
-    -- Your logic to fetch versions for the tool
-    -- Return: {versions = {"1.0.0", "1.1.0", "2.0.0"}}
-end
+```toml
+# mise.toml
+[tools]
+go-jsonnet = "latest"
+"jsonnet-bundler:github.com/bitnami-labs/kube-libsonnet" = { version = "1.14", name = "kube" }
 ```
 
-**Examples**:
-- **API-based**: Query npm registry, PyPI, crates.io APIs
-- **Command-based**: Run `npm view <tool> versions`, `pip index versions <tool>`
-- **File-based**: Parse registry files or manifests
-
-#### `hooks/backend_install.lua` 
-Installs a specific version of a tool.
-
-```lua
-function PLUGIN:BackendInstall(ctx)
-    local tool = ctx.tool
-    local version = ctx.version  
-    local install_path = ctx.install_path
-    local download_path = ctx.download_path
-    -- local options = ctx.options
-    -- Your logic to install the tool
-    -- Return: {}
-end
+```sh
+mise install
+mise exec -- jsonnet main.jsonnet
 ```
 
-**Examples**:
-- **Package manager**: `npm install <tool>@<version>`, `pip install <tool>==<version>`
-- **Download & extract**: Download binary/archive and extract to install_path
-- **Build from source**: Clone repository, checkout version, build and install
+Each library is a normal mise tool. Versions are the repository's git tags with a leading `v` removed, and
+mise resolves `latest`, exact versions and prefixes (`1.14` picks the newest `1.14.x`). mise does **not** support
+semver ranges such as `~1.14` or `>=1 <2` for plugin backends; it warns and ignores them.
 
-#### `hooks/backend_exec_env.lua`
-Sets up environment variables for a tool.
+Libraries are installed into mise's install directory and linked into one shared directory,
+`<mise data dir>/jsonnet-bundler`, which the backend sets as `JSONNET_PATH`. (mise keeps only the first
+`JSONNET_PATH` when several tools set it, so all libraries share this one path.) Both import styles work with a
+plain `jsonnet`, for any number of libraries:
 
-```lua
-function PLUGIN:BackendExecEnv(ctx)
-    local install_path = ctx.install_path
-    -- local options = ctx.options
-    -- Your logic to set up environment
-    -- Return: {env_vars = {{key = "PATH", value = install_path .. "/bin"}}}
-end
+```jsonnet
+local g = import "github.com/bitnami-labs/kube-libsonnet/kube.libsonnet"; // jb-style path
+local g = import "kube/kube.libsonnet";                     // short alias, needs the `name` option
 ```
 
-**Examples**:
-- **Basic**: Add `bin/` directory to PATH
-- **Complex**: Set tool-specific environment variables, library paths
-- **Ecosystem-specific**: Like `node_modules/.bin` for npm, site-packages for Python
+### Options
 
-### 3. Platform considerations
+| Option   | Meaning                                                                                            |
+| -------- | -------------------------------------------------------------------------------------------------- |
+| `name`   | Also expose the library as `<name>/...`. Must be a plain directory name (no `/`).                  |
+| `commit` | Git commit (7-40 hex characters) the tag must point at. The install fails if the tag has moved.    |
+| `sha256` | SHA-256 of the downloaded `.tar.gz`. The install fails on a mismatch, before anything is extracted. |
 
-Your backend may need to handle different operating systems:
+### Pinning
 
-```lua
--- Available in all hooks via RUNTIME object
-if RUNTIME.osType == "Darwin" then
-    -- macOS-specific logic
-elseif RUNTIME.osType == "Linux" then  
-    -- Linux-specific logic
-elseif RUNTIME.osType == "Windows" then
-    -- Windows-specific logic
-end
+`mise.lock` records only the resolved version for backend plugin tools; a plugin cannot add a commit or checksum
+to it. To pin more, put `commit` (and optionally `sha256`) in the tool's options in `mise.toml`, with an exact
+version. Every install logs the values to copy:
+
+```
+jsonnet-bundler: github.com/bitnami-labs/kube-libsonnet@1.14.6 commit=73bf127... sha256=eaea511...
 ```
 
-### 4. Error handling
-
-Provide meaningful error messages:
-
-```lua
-function PLUGIN:BackendListVersions(ctx)
-    local tool = ctx.tool
-
-    if not tool or tool == "" then
-        error("Tool name cannot be empty")
-    end
-
-    -- ... your implementation ...
-    
-    if #versions == 0 then
-        error("No versions found for " .. tool)
-    end
-    
-    return {versions = versions}
-end
+```toml
+"jsonnet-bundler:github.com/bitnami-labs/kube-libsonnet" = { version = "1.14.6", commit = "73bf12745b86718083df402e89c6c903edd327d2" }
 ```
 
-## Development Workflow
+Prefer `commit`: it detects a moved or re-created tag. GitHub does not promise that a tag's archive stays
+byte-identical, so `sha256` can start failing without any change to the code. The commit is looked up through
+the GitHub API, the same service that serves the archive, so a pin guards against retagging rather than against
+GitHub itself being compromised. Pins are checked at install time only, not on every run.
 
-### Setting up development environment
+## Limits
 
-1. Install pre-commit hooks (optional but recommended):
-```bash
-hk install
-```
+- Versions are git tags only (no branches or commits), so a repository without tags, such as `grafana/grafonnet`
+  at the time of writing, has nothing to install.
+- Only `github.com/<org>/<repo>` is supported. Other git hosts are not implemented.
+- The link directory is shared by all projects. If two projects pin different versions of the same library, the
+  links point at whichever project activated mise last, so run `jsonnet` through `mise exec` or an activated shell.
+  Uninstalling a library leaves its links dangling until the next install replaces them.
+- There is no project `vendor/` directory. Backend plugins have no hook that knows the project root, so the
+  library path comes from `JSONNET_PATH` instead.
+- Pins (`commit`, `sha256`) are opt-in and live in `mise.toml`, not `mise.lock` (see Pinning).
+- Two libraries that use the same `name` are not detected; the later link replaces the earlier one.
+- Listing versions uses the GitHub API. Set `GITHUB_TOKEN` to avoid the unauthenticated rate limit.
 
-This sets up automatic linting and formatting on git commits.
+## Development
 
-### Local Testing
-
-1. Link your plugin for development:
-```bash
-mise plugin link --force <BACKEND> .
-```
-
-2. Test version listing:
-```bash
-mise ls-remote <BACKEND>:<some-tool>
-```
-
-3. Test installation:
-```bash
-mise install <BACKEND>:<some-tool>@latest
-```
-
-4. Test execution:
-```bash
-mise exec <BACKEND>:<some-tool>@latest -- <some-tool> --version
-```
-
-5. Run tests:
-```bash
-mise run test
-```
-
-6. Run linting:
-```bash
-mise run lint
-```
-
-7. Run full CI suite:
-```bash
+```sh
+mise plugin link --force jsonnet-bundler .
+mise ls-remote "jsonnet-bundler:github.com/bitnami-labs/kube-libsonnet"
+mise run test   # end-to-end: install kube-libsonnet, import it with jsonnet
+mise run lint   # stylua, lua-language-server, actionlint via hk
 mise run ci
 ```
 
-### Code Quality
-
-This template uses [hk](https://hk.jdx.dev) for modern linting and pre-commit hooks:
-
-- **Automatic formatting**: `stylua` formats Lua code
-- **Static analysis**: `luacheck` catches Lua issues  
-- **GitHub Actions linting**: `actionlint` validates workflows
-- **Pre-commit hooks**: Runs all checks automatically on git commit
-
-Manual commands:
-```bash
-hk check      # Run all linters (same as mise run lint)
-hk fix        # Run linters and auto-fix issues
-```
-
-### Debugging
-
-Enable debug output:
-```bash
-mise --debug install <BACKEND>:<tool>@<version>
-```
-
-## Files
-
-- `metadata.lua` – Backend plugin metadata and configuration
-- `hooks/backend_list_versions.lua` – Lists available versions for tools
-- `hooks/backend_install.lua` – Installs specific versions of tools
-- `hooks/backend_exec_env.lua` – Sets up environment variables for tools
-- `.github/workflows/ci.yml` – GitHub Actions CI/CD pipeline
-- `mise.toml` – Development tools and configuration
-- `mise-tasks/` – Task scripts for testing
-- `hk.pkl` – Modern linting and pre-commit hook configuration
-- `.luacheckrc` – Lua linting configuration
-- `stylua.toml` – Lua formatting configuration
-
-## Backend Examples
-
-### Package Manager Backend (npm-style)
-```lua
--- backend_list_versions.lua
-function PLUGIN:BackendListVersions(ctx)
-    local cmd = require("cmd")
-    local json = require("json")
-    local result = cmd.exec("mypm view " .. ctx.tool .. " versions --json")
-    return {versions = json.decode(result)}
-end
-
--- backend_install.lua  
-function PLUGIN:BackendInstall(ctx)
-    local cmd = require("cmd")
-    cmd.exec("mypm install " .. ctx.tool .. "@" .. ctx.version .. " --prefix " .. ctx.install_path)
-    return {}
-end
-
--- backend_exec_env.lua
-function PLUGIN:BackendExecEnv(ctx)
-    return {
-        env_vars = {
-            {key = "PATH", value = ctx.install_path .. "/bin"}
-        }
-    }
-end
-```
-
-### Binary Download Backend (GitHub releases-style)
-```lua
--- backend_list_versions.lua
-function PLUGIN:BackendListVersions(ctx)
-    local http = require("http")
-    local json = require("json")
-    local resp = http.get({url = "https://api.github.com/repos/owner/" .. ctx.tool .. "/releases"})
-    local releases = json.decode(resp.body)
-    local versions = {}
-    for _, release in ipairs(releases) do
-        table.insert(versions, release.tag_name:gsub("^v", ""))
-    end
-    return {versions = versions}
-end
-
--- backend_install.lua
-function PLUGIN:BackendInstall(ctx)
-    local platform = RUNTIME.osType:lower()
-    local arch = RUNTIME.archType
-    local url = "https://github.com/owner/" .. ctx.tool .. "/releases/download/v" .. ctx.version .. 
-                "/" .. ctx.tool .. "-" .. platform .. "-" .. arch .. ".tar.gz"
-    
-    local http = require("http")
-    local file = require("file")
-    local archiver = require("archiver")
-    local temp_file = file.join_path(ctx.download_path, "tool.tar.gz")
-    http.download_file({url = url}, temp_file)
-
-    archiver.decompress(temp_file, ctx.install_path)
-    return {}
-end
-```
-
-## Real-World Examples
-
-- [vfox-npm](https://github.com/jdx/vfox-npm) - Backend for npm packages
-- Study existing mise backends: npm, cargo, pip, gem
-
-## Context Variables Reference
-
-### BackendListVersions Context
-| Variable | Type | Description | Example |
-|----------|------|-------------|---------|
-| `ctx.tool` | string | Tool name | `"prettier"` |
-| `ctx.options` | table | Plugin options from `mise.toml` | `{}` |
-
-### BackendInstall Context
-| Variable | Type | Description | Example |
-|----------|------|-------------|---------|
-| `ctx.tool` | string | Tool name | `"prettier"` |
-| `ctx.version` | string | Tool version | `"3.0.0"` |
-| `ctx.install_path` | string | Installation directory | `"/home/user/.local/share/mise/installs/npm/prettier/3.0.0"` |
-| `ctx.download_path` | string | Download cache directory | `"/home/user/.local/share/mise/downloads/npm/prettier/3.0.0"` |
-| `ctx.options` | table | Plugin options from `mise.toml` | `{}` |
-
-### BackendExecEnv Context
-| Variable | Type | Description | Example |
-|----------|------|-------------|---------|
-| `ctx.tool` | string | Tool name | `"prettier"` |
-| `ctx.version` | string | Tool version | `"3.0.0"` |
-| `ctx.install_path` | string | Installation directory | `"/home/user/.local/share/mise/installs/npm/prettier/3.0.0"` |
-| `ctx.options` | table | Plugin options from `mise.toml` | `{}` |
-
-### Available Lua Modules
-
-Backend plugins have access to these built-in modules:
-
-- `cmd` - Execute shell commands
-- `http` - HTTP client for downloads and API calls  
-- `json` - JSON parsing and encoding
-- `file` - File system operations
-- `archiver` - Archive extraction
-
-## Publishing
-
-1. Ensure all tests pass: `mise run ci`
-2. Create a GitHub repository for your plugin
-3. Push your code
-4. Test with: `mise plugin install mybackend https://github.com/user/mise-mybackend`
-
-## Documentation
-
-- [Backend Plugin Development](https://mise.jdx.dev/backend-plugin-development.html) - Complete guide
-- [Backend Architecture](https://mise.jdx.dev/dev-tools/backend_architecture.html) - How backends work
-- [Lua modules reference](https://mise.jdx.dev/plugin-lua-modules.html) - Available modules
+Files: `metadata.lua`, `hooks/backend_*.lua` (the three backend hooks), `lib/repo.lua` (shared helpers),
+`mise-tasks/test`, `types/mise-plugin.lua` (editor type stubs).
 
 ## License
 
